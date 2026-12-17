@@ -22,8 +22,3 @@
 -keep class * implements org.weaverdb.WeaverRuntimeFactory {
     public <init>();
 }
-
-# WeaverRuntime.loadFactory() compares Runtime.version(), which Android does
-# not have. The call sits in a catch (Throwable) that falls back to the first
-# supported factory (the JNI one on Android), so the reference is safe to ignore.
--dontwarn java.lang.Runtime$Version

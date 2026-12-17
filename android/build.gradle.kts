@@ -100,9 +100,6 @@ configure<com.android.build.api.dsl.LibraryExtension> {
             cmake {
                 // Only the two libraries the AAR ships; skip host tools (weaverdb, initdb, ...).
                 targets("weaver", "weaver_jni")
-                // The NDK jni.h stops at JNI_VERSION_1_6, but weaverdb's java.c asks for
-                // JNI_VERSION_1_8. ART accepts 1.8, so supply the constant here.
-                cFlags("-DJNI_VERSION_1_8=0x00010008")
             }
         }
         ndk {
