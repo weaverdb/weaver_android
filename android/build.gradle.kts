@@ -18,7 +18,11 @@ configure<com.android.build.api.dsl.LibraryExtension> {
         consumerProguardFiles("consumer-rules.pro")
         externalNativeBuild {
             cmake {
-                cppFlags("")
+                // Only the two libraries the AAR ships; skip host tools (weaverdb, initdb, ...).
+                targets("weaver", "weaver_jni")
+                // The NDK jni.h stops at JNI_VERSION_1_6, but weaverdb's java.c asks for
+                // JNI_VERSION_1_8. ART accepts 1.8, so supply the constant here.
+                cFlags("-DJNI_VERSION_1_8=0x00010008")
             }
         }
         ndk {
@@ -42,7 +46,7 @@ configure<com.android.build.api.dsl.LibraryExtension> {
     externalNativeBuild {
         cmake {
             path = file("${project.rootDir}/weaverdb/CMakeLists.txt")
-            version = "4.1.2"
+            version = "4.2.1"
         }
     }
     compileOptions {
@@ -64,12 +68,8 @@ configure<com.android.build.api.dsl.LibraryExtension> {
 }
 
 dependencies {
-    testImplementation(libs.weaverdb)  // force build of submodule
-    api(fileTree(mapOf(    // pick up jar artifact from forced build
-        "dir" to "../weaverdb/pgjava_c/build/libs/",
-        "include" to listOf("*.jar"),
-        "exclude" to listOf("*-sources.jar", "*-javadoc.jar"),
-    )))
+    // Substituted with :connect17 from the weaverdb included build (settings.gradle.kts).
+    api(libs.weaverdb)
     implementation(libs.appcompat)
     implementation(libs.material)
     implementation(libs.commons.compress)
@@ -83,7 +83,7 @@ val sourcesJar by tasks.registering(Jar::class) {
     archiveClassifier.set("sources")
     from("src/main/java")
     from(fileTree(mapOf(
-        "dir" to "../weaverdb/pgjava_c/src/main/java/",
+        "dir" to "../weaverdb/connect17/src/main/java/",
     )))
 }
 
@@ -91,7 +91,7 @@ val docs by tasks.registering(Javadoc::class) {
     description = "Generates Javadoc for the project."
     dependsOn(tasks.named("build"))
     source("src/main/java")
-    source("../weaverdb/pgjava_c/src/main/java")
+    source("../weaverdb/connect17/src/main/java")
     exclude("org/weaverdb/WeaverCmdLine.java")
     exclude("org/weaverdb/sample/**")
     exclude("org/weaverdb/WeaverReferenceFactory17.java")
