@@ -112,25 +112,17 @@ val sourcesJar by tasks.registering(Jar::class) {
     description = "Creates a jar containing the source code."
     archiveClassifier.set("sources")
     from("src/main/java")
-    from(fileTree(mapOf(
-        "dir" to "../weaverdb/connect17/src/main/java/",
-    )))
 }
+
+val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
 
 val docs by tasks.registering(Javadoc::class) {
     description = "Generates Javadoc for the project."
-    dependsOn(tasks.named("build"))
+    // The org.weaverdb API ships in org.weaverdb:weaverdb with its own sources
+    // and javadoc; this artifact documents only org.weaverdb.android.
     source("src/main/java")
-    source("../weaverdb/connect17/src/main/java")
-    exclude("org/weaverdb/WeaverCmdLine.java")
-    exclude("org/weaverdb/sample/**")
-    exclude("org/weaverdb/WeaverReferenceFactory17.java")
-    exclude("org/weaverdb/DBReferenceFactory.java")
-    exclude("org/weaverdb/StreamingTransformer.java")
-    exclude("org/weaverdb/StreamingTransformer17.java")
 
     classpath = configurations["releaseRuntimeClasspath"]
-    val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
     classpath += files(androidComponents.sdkComponents.bootClasspath)
 }
 
@@ -141,12 +133,19 @@ val docsJar by tasks.registering(Jar::class) {
     from(docs.map { it.destinationDir!! })
 }
 
+// The AAR is versioned with the engine it ships: read weaverdb's version from
+// the submodule's root build.gradle so the two cannot drift.
+val weaverdbVersion: String = Regex("""(?m)^version\s*=\s*'([^']+)'""")
+    .find(rootProject.file("weaverdb/build.gradle").readText())
+    ?.groupValues?.get(1)
+    ?: throw GradleException("cannot read version from weaverdb/build.gradle")
+
 publishing {
     publications {
         register<MavenPublication>("debug") {
             groupId = "org.weaverdb.android"
             artifactId = "dbhome"
-            version = "1.0.3-debug"
+            version = "$weaverdbVersion-debug"
 
             afterEvaluate {
                 from(components["debug"])
@@ -178,7 +177,7 @@ publishing {
         register<MavenPublication>("release") {
             groupId = "org.weaverdb.android"
             artifactId = "dbhome"
-            version = "1.0.3"
+            version = weaverdbVersion
             artifact(sourcesJar)
             artifact(docsJar)
 
@@ -218,7 +217,18 @@ publishing {
     }
 }
 
+// Sign only when a key is configured (signing.keyId or in-memory key), so the
+// local build/repo publication works without one.
+val hasSigningKey = providers.gradleProperty("signing.keyId").isPresent ||
+    providers.gradleProperty("signingInMemoryKey").isPresent
 signing {
+    isRequired = hasSigningKey
+    if (providers.gradleProperty("signingInMemoryKey").isPresent) {
+        useInMemoryPgpKeys(
+            providers.gradleProperty("signingInMemoryKey").get(),
+            providers.gradleProperty("signingInMemoryKeyPassword").orNull
+        )
+    }
     sign(publishing.publications["release"])
     sign(publishing.publications["debug"])
 }
