@@ -78,6 +78,39 @@ dependencies {
     androidTestImplementation(libs.espresso.core)
 }
 
+// dbhome.tar is a data directory made by a host initdb (scripts/regen-dbhome.sh).
+// Its catalogs must come from the same engine as the native libraries, so fail
+// the build when the template and the weaverdb submodule disagree.
+val verifyDbhomeEngine by tasks.registering {
+    description = "Checks dbhome.tar was generated from the weaverdb submodule commit."
+    val tarFile = file("src/main/resources/dbhome.tar")
+    val submoduleHead = providers.exec {
+        commandLine("git", "-C", rootProject.file("weaverdb").absolutePath, "rev-parse", "HEAD")
+    }.standardOutput.asText.map { it.trim() }
+    inputs.file(tarFile)
+    doLast {
+        val bytes = tarFile.readBytes()
+        var recorded: String? = null
+        var off = 0
+        while (off + 512 <= bytes.size && bytes[off] != 0.toByte()) {
+            val name = String(bytes, off, 100, Charsets.US_ASCII).substringBefore('\u0000')
+            val size = String(bytes, off + 124, 12, Charsets.US_ASCII)
+                .substringBefore('\u0000').trim().ifEmpty { "0" }.toLong(8).toInt()
+            if (name == "dbhome/WEAVER_ENGINE") {
+                recorded = String(bytes, off + 512, size, Charsets.UTF_8).trim()
+                break
+            }
+            off += 512 + ((size + 511) / 512) * 512
+        }
+        val head = submoduleHead.get()
+        if (recorded != head) {
+            throw GradleException("dbhome.tar was generated from weaverdb " + (recorded ?: "(unknown)") +
+                " but the submodule is at " + head + "; run scripts/regen-dbhome.sh")
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(verifyDbhomeEngine) }
+
 val sourcesJar by tasks.registering(Jar::class) {
     description = "Creates a jar containing the source code."
     archiveClassifier.set("sources")

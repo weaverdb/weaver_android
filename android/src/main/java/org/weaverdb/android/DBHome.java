@@ -21,8 +21,10 @@ import org.weaverdb.DBReference;
 import org.weaverdb.ExecutionException;
 import org.weaverdb.WeaverInitializer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -30,6 +32,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public class DBHome {
     private static final AtomicReference<Path> singleInstance = new AtomicReference<>();
+    /** File in the data directory naming the weaverdb commit that created it. */
+    static final String ENGINE_FILE = "WEAVER_ENGINE";
 
     /**
      * Delete the files of the entire database install.  This cannot be reversed.
@@ -131,6 +135,8 @@ public class DBHome {
             if (!Files.exists(dbhome)) {
                 unpackDBHome(home);
                 created = true;
+            } else {
+                checkEngine(dbhome);
             }
             Properties prop = new Properties();
             prop.setProperty("datadir", String.valueOf(home.resolve("dbhome")));
@@ -168,6 +174,51 @@ public class DBHome {
                     Files.copy(tar, extractTo);
                 }
             }
+        }
+    }
+
+    /**
+     * The weaverdb commit that produced the bundled database template.
+     * @return the commit id, or null if the template does not record one
+     * @throws IOException if the bundled template cannot be read
+     */
+    public static String bundledEngine() throws IOException {
+        try (InputStream is = DBHome.class.getResourceAsStream("/dbhome.tar")) {
+            TarArchiveInputStream tar = new TarArchiveInputStream(is);
+            ArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                if (entry.getName().equals("dbhome/" + ENGINE_FILE)) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    tar.transferTo(out);
+                    return out.toString(StandardCharsets.UTF_8.name()).trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The weaverdb commit that created an existing installation.
+     * @param home absolute path given to {@link #startInstance(Path)}
+     * @return the commit id, or null if the installation predates engine tracking
+     * @throws IOException if the marker exists but cannot be read
+     */
+    public static String installedEngine(Path home) throws IOException {
+        Path marker = home.resolve("dbhome").resolve(ENGINE_FILE);
+        if (!Files.exists(marker)) {
+            return null;
+        }
+        return new String(Files.readAllBytes(marker), StandardCharsets.UTF_8).trim();
+    }
+
+    private static void checkEngine(Path dbhome) throws IOException {
+        String installed = installedEngine(dbhome.getParent());
+        String bundled = bundledEngine();
+        if (bundled != null && !bundled.equals(installed)) {
+            Log.w("DBHOME", "database at " + dbhome + " was created by weaverdb "
+                    + (installed == null ? "(unknown)" : installed)
+                    + " but this library bundles " + bundled
+                    + "; the on-disk format may not match");
         }
     }
 
