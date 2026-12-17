@@ -70,9 +70,6 @@ configure<com.android.build.api.dsl.LibraryExtension> {
 dependencies {
     // Substituted with :connect17 from the weaverdb included build (settings.gradle.kts).
     api(libs.weaverdb)
-    implementation(libs.appcompat)
-    implementation(libs.material)
-    implementation(libs.commons.compress)
     testImplementation(libs.junit)
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
