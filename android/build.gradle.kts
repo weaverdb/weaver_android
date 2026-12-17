@@ -1,8 +1,88 @@
 
+import org.gradle.api.attributes.Bundling
+import org.gradle.api.attributes.Category
+import org.gradle.api.attributes.LibraryElements
+import org.gradle.api.attributes.Usage
+import java.util.Locale
+import java.util.zip.ZipFile
+
 plugins {
     alias(libs.plugins.android.library)
     id("maven-publish")
     id("signing")
+}
+
+// Copies connect17 .class files into the library. AGP sets [output]. module-info
+// is omitted; the ServiceLoader file is a normal library resource (see
+// extractConnect17Service) so project consumers and R8 see it the same way as
+// dbhome.tar. Appended JAVA_RES is packaged into the AAR but not exported to
+// a project() consumer.
+abstract class UnpackConnect17Classes : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val jar: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun unpack() {
+        val dest = output.get().asFile
+        dest.deleteRecursively()
+        dest.mkdirs()
+        ZipFile(jar.get().asFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val name = entry.name
+                if (!name.endsWith(".class") || name == "module-info.class") continue
+                if (name.startsWith("/") || name.split('/').contains("..")) {
+                    throw GradleException("refusing connect17 zip entry $name")
+                }
+                val outFile = dest.resolve(name)
+                val destRoot = dest.canonicalFile.toPath()
+                if (!outFile.canonicalFile.toPath().startsWith(destRoot)) {
+                    throw GradleException("refusing connect17 zip entry $name")
+                }
+                outFile.parentFile.mkdirs()
+                zip.getInputStream(entry).use { input ->
+                    outFile.outputStream().use { outputStream -> input.copyTo(outputStream) }
+                }
+            }
+        }
+        val marker = dest.resolve("org/weaverdb/DBReference.class")
+        if (!marker.isFile) {
+            throw GradleException("connect17 jar is missing org.weaverdb.DBReference")
+        }
+    }
+}
+
+// ServiceLoader file as a generated library resource. AGP sets [output].
+abstract class ExtractConnect17Service : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val jar: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun extract() {
+        val dest = output.get().asFile
+        dest.deleteRecursively()
+        dest.mkdirs()
+        val name = "META-INF/services/org.weaverdb.WeaverRuntimeFactory"
+        ZipFile(jar.get().asFile).use { zip ->
+            val entry = zip.getEntry(name)
+                ?: throw GradleException("connect17 jar is missing $name")
+            val outFile = dest.resolve(name)
+            outFile.parentFile.mkdirs()
+            zip.getInputStream(entry).use { input ->
+                outFile.outputStream().use { outputStream -> input.copyTo(outputStream) }
+            }
+        }
+    }
 }
 
 configure<com.android.build.api.dsl.LibraryExtension> {
@@ -67,9 +147,37 @@ configure<com.android.build.api.dsl.LibraryExtension> {
     }
 }
 
+// Resolves :connect17 from the weaverdb included build (settings.gradle.kts).
+// The coordinate is only a substitution key. The jar is compiled against and
+// unpacked into the AAR, so the published POM has no org.weaverdb:weaverdb dependency.
+val connect17Jar: Configuration = configurations.create("connect17Jar") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    description = "connect17 jar built from the weaverdb submodule"
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+        attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL))
+    }
+}
+
+val connect17JarFile = layout.file(connect17Jar.elements.map { elements ->
+    val jars = elements.map { it.asFile }.filter { it.isFile && it.extension == "jar" }
+    if (jars.size != 1) {
+        throw GradleException("expected exactly one connect17 jar, found $jars")
+    }
+    jars.single()
+})
+
 dependencies {
-    // Substituted with :connect17 from the weaverdb included build (settings.gradle.kts).
-    api(libs.weaverdb)
+    add(connect17Jar.name, libs.weaverdb)
+    // File dependency, not the module: nothing is published under org.weaverdb:weaverdb.
+    compileOnly(files(connect17Jar))
+    // DBHome's public API references org.weaverdb types. Unit tests compile against
+    // the library classes before those types are merged into the AAR.
+    testImplementation(files(connect17Jar))
     testImplementation(libs.junit)
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
@@ -112,18 +220,46 @@ val sourcesJar by tasks.registering(Jar::class) {
     description = "Creates a jar containing the source code."
     archiveClassifier.set("sources")
     from("src/main/java")
+    // The AAR bundles these classes, so publish their sources with it.
+    from(rootProject.file("weaverdb/connect17/src/main/java"))
 }
 
 val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
 
+androidComponents.onVariants { variant ->
+    val cap = variant.name.replaceFirstChar {
+        if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
+    }
+    val unpackClasses = tasks.register<UnpackConnect17Classes>("unpackConnect17Classes$cap") {
+        jar.set(connect17JarFile)
+    }
+    variant.artifacts.forScope(com.android.build.api.variant.ScopedArtifacts.Scope.PROJECT)
+        .use(unpackClasses)
+        .toAppend(com.android.build.api.artifact.ScopedArtifact.CLASSES, UnpackConnect17Classes::output)
+
+    // A project() consumer receives src/main/resources (dbhome.tar) but not
+    // JAVA_RES appended onto the classes artifact. Register the ServiceLoader
+    // file as a generated resource so R8 sees it.
+    val extractService = tasks.register<ExtractConnect17Service>("extractConnect17Service$cap") {
+        description = "Extracts connect17's WeaverRuntimeFactory service file."
+        jar.set(connect17JarFile)
+    }
+    variant.sources.resources!!.addGeneratedSourceDirectory(
+        extractService,
+        ExtractConnect17Service::output
+    )
+}
+
 val docs by tasks.registering(Javadoc::class) {
     description = "Generates Javadoc for the project."
-    // The org.weaverdb API ships in org.weaverdb:weaverdb with its own sources
-    // and javadoc; this artifact documents only org.weaverdb.android.
+    // connect17 classes are bundled into the AAR and their sources ship in the
+    // sources jar. This javadoc covers org.weaverdb.android; the connect17 jar
+    // is on the classpath so references to org.weaverdb resolve.
     source("src/main/java")
 
     classpath = configurations["releaseRuntimeClasspath"]
     classpath += files(androidComponents.sdkComponents.bootClasspath)
+    classpath += files(connect17Jar)
 }
 
 val docsJar by tasks.registering(Jar::class) {
