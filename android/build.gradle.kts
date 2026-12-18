@@ -49,7 +49,9 @@ configure<com.android.build.api.dsl.LibraryExtension> {
     externalNativeBuild {
         cmake {
             path = file("${project.rootDir}/weaverdb/CMakeLists.txt")
-            version = "4.2.1"
+            // weaverdb requires CMake 4.2.1+. The trailing + lets AGP accept a
+            // newer install from the SDK or PATH, such as Homebrew 4.4.0.
+            version = "4.2.1+"
         }
     }
     compileOptions {
