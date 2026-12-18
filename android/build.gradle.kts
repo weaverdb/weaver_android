@@ -3,10 +3,7 @@ import org.gradle.api.attributes.Bundling
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.LibraryElements
 import org.gradle.api.attributes.Usage
-import java.util.Locale
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
+import org.gradle.api.tasks.PathSensitivity
 
 plugins {
     alias(libs.plugins.android.library)
@@ -70,48 +67,6 @@ configure<com.android.build.api.dsl.LibraryExtension> {
     publishing {
         singleVariant("release")
         singleVariant("debug")
-    }
-}
-
-// AGP copies api jars into the AAR with a classes-only filter, which drops
-// META-INF/services. Put the original connect17 jar back so ServiceLoader
-// still finds WeaverRuntimeFactory inside libs/.
-abstract class RestoreConnect17Jar : DefaultTask() {
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val aar: RegularFileProperty
-
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val connect17: RegularFileProperty
-
-    @get:OutputFile
-    abstract val outputAar: RegularFileProperty
-
-    @TaskAction
-    fun restore() {
-        val out = outputAar.get().asFile
-        out.parentFile.mkdirs()
-        val replacement = connect17.get().asFile
-        ZipOutputStream(out.outputStream()).use { zipOut ->
-            ZipFile(aar.get().asFile).use { zipIn ->
-                val entries = zipIn.entries()
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    if (entry.name.startsWith("libs/") && entry.name.endsWith(".jar")) {
-                        continue
-                    }
-                    zipOut.putNextEntry(ZipEntry(entry.name))
-                    if (!entry.isDirectory) {
-                        zipIn.getInputStream(entry).use { it.copyTo(zipOut) }
-                    }
-                    zipOut.closeEntry()
-                }
-            }
-            zipOut.putNextEntry(ZipEntry("libs/${replacement.name}"))
-            replacement.inputStream().use { it.copyTo(zipOut) }
-            zipOut.closeEntry()
-        }
     }
 }
 
@@ -190,19 +145,22 @@ val connect17JarFile = layout.file(connect17Jar.elements.map { elements ->
     jars.single()
 })
 
-val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
-
-androidComponents.onVariants { variant ->
-    val cap = variant.name.replaceFirstChar {
-        if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
+// LibraryAarJarsTask rewrites api jars with JarFlinger.CLASSES_ONLY, which
+// drops META-INF/services. Replace that output with the original jar before
+// the AAR is zipped.
+tasks.withType<com.android.build.gradle.internal.tasks.LibraryAarJarsTask>().configureEach {
+    val fullJar = connect17JarFile
+    inputs.file(fullJar).withPathSensitivity(PathSensitivity.NONE)
+    doLast {
+        val dir = localJarsLocation.get().asFile
+        val src = fullJar.get().asFile
+        val jars = dir.walkTopDown().filter { it.isFile && it.extension == "jar" }.toList()
+        val dest = jars.singleOrNull() ?: dir.resolve(src.name)
+        src.copyTo(dest, overwrite = true)
     }
-    val restore = tasks.register<RestoreConnect17Jar>("restoreConnect17Jar$cap") {
-        connect17.set(connect17JarFile)
-    }
-    variant.artifacts.use(restore)
-        .wiredWithFiles(RestoreConnect17Jar::aar, RestoreConnect17Jar::outputAar)
-        .toTransform(com.android.build.api.artifact.SingleArtifact.AAR)
 }
+
+val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
 
 val docs by tasks.registering(Javadoc::class) {
     description = "Generates Javadoc for the project."
