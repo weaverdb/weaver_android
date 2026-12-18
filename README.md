@@ -11,7 +11,8 @@ multithreaded, PostgreSQL-derived SQL database with pgvector. The AAR contains:
 - R8 consumer rules for the JNI binding
 
 The Java API (`org.weaverdb`) is built from the `connect17` module of the `weaverdb` submodule
-and bundled into the AAR, including `META-INF/services/org.weaverdb.WeaverRuntimeFactory`. It is
+and embedded in the AAR under `libs/`, including
+`META-INF/services/org.weaverdb.WeaverRuntimeFactory`. It is
 the same API used on desktop Java; on Android the JNI binding is selected automatically. The
 published POM does not depend on `org.weaverdb:weaverdb`.
 
@@ -25,7 +26,7 @@ repository in `android/build/repo`:
     ./gradlew :android:publishReleasePublicationToMyrepoRepository
 
 Coordinates are `org.weaverdb.android:dbhome:<weaverdb version>` (currently `1.0.2`). The AAR is
-self-contained: `connect17` is built from the submodule and its classes are inside the archive,
+self-contained: the connect17 jar is built from the submodule and embedded in the AAR,
 so consumers do not need a separate `org.weaverdb:weaverdb` artifact. Inside this repository the
 `example` app uses `implementation(project(":android"))`.
 
