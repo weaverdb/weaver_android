@@ -1,4 +1,10 @@
 
+import org.gradle.api.attributes.Bundling
+import org.gradle.api.attributes.Category
+import org.gradle.api.attributes.LibraryElements
+import org.gradle.api.attributes.Usage
+import org.gradle.api.tasks.PathSensitivity
+
 plugins {
     alias(libs.plugins.android.library)
     id("maven-publish")
@@ -18,7 +24,8 @@ configure<com.android.build.api.dsl.LibraryExtension> {
         consumerProguardFiles("consumer-rules.pro")
         externalNativeBuild {
             cmake {
-                cppFlags("")
+                // Only the two libraries the AAR ships; skip host tools (weaverdb, initdb, ...).
+                targets("weaver", "weaver_jni")
             }
         }
         ndk {
@@ -42,7 +49,7 @@ configure<com.android.build.api.dsl.LibraryExtension> {
     externalNativeBuild {
         cmake {
             path = file("${project.rootDir}/weaverdb/CMakeLists.txt")
-            version = "4.1.2"
+            version = "4.2.1"
         }
     }
     compileOptions {
@@ -63,45 +70,108 @@ configure<com.android.build.api.dsl.LibraryExtension> {
     }
 }
 
+// Resolves :connect17 from the weaverdb included build (settings.gradle.kts).
+// The coordinate is only a substitution key. The jar is embedded in the AAR,
+// so the published POM has no org.weaverdb:weaverdb dependency.
+val connect17Jar: Configuration = configurations.create("connect17Jar") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+    description = "connect17 jar built from the weaverdb submodule"
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+        attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+        attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling.EXTERNAL))
+    }
+}
+
 dependencies {
-    testImplementation(libs.weaverdb)  // force build of submodule
-    api(fileTree(mapOf(    // pick up jar artifact from forced build
-        "dir" to "../weaverdb/pgjava_c/build/libs/",
-        "include" to listOf("*.jar"),
-        "exclude" to listOf("*-sources.jar", "*-javadoc.jar"),
-    )))
-    implementation(libs.appcompat)
-    implementation(libs.material)
-    implementation(libs.commons.compress)
+    add(connect17Jar.name, libs.weaverdb)
+    // Local file dependency: AGP embeds the jar in the AAR at libs/ and does not
+    // publish an org.weaverdb:weaverdb Maven dependency.
+    api(files(connect17Jar))
     testImplementation(libs.junit)
     androidTestImplementation(libs.ext.junit)
     androidTestImplementation(libs.espresso.core)
 }
 
+// dbhome.tar is a data directory made by a host initdb (scripts/regen-dbhome.sh).
+// Its catalogs must come from the same engine as the native libraries, so fail
+// the build when the template and the weaverdb submodule disagree.
+val verifyDbhomeEngine by tasks.registering {
+    description = "Checks dbhome.tar was generated from the weaverdb submodule commit."
+    val tarFile = file("src/main/resources/dbhome.tar")
+    val submoduleHead = providers.exec {
+        commandLine("git", "-C", rootProject.file("weaverdb").absolutePath, "rev-parse", "HEAD")
+    }.standardOutput.asText.map { it.trim() }
+    inputs.file(tarFile)
+    doLast {
+        val bytes = tarFile.readBytes()
+        var recorded: String? = null
+        var off = 0
+        while (off + 512 <= bytes.size && bytes[off] != 0.toByte()) {
+            val name = String(bytes, off, 100, Charsets.US_ASCII).substringBefore('\u0000')
+            val size = String(bytes, off + 124, 12, Charsets.US_ASCII)
+                .substringBefore('\u0000').trim().ifEmpty { "0" }.toLong(8).toInt()
+            if (name == "dbhome/WEAVER_ENGINE") {
+                recorded = String(bytes, off + 512, size, Charsets.UTF_8).trim()
+                break
+            }
+            off += 512 + ((size + 511) / 512) * 512
+        }
+        val head = submoduleHead.get()
+        if (recorded != head) {
+            throw GradleException("dbhome.tar was generated from weaverdb " + (recorded ?: "(unknown)") +
+                " but the submodule is at " + head + "; run scripts/regen-dbhome.sh")
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(verifyDbhomeEngine) }
+
 val sourcesJar by tasks.registering(Jar::class) {
     description = "Creates a jar containing the source code."
     archiveClassifier.set("sources")
     from("src/main/java")
-    from(fileTree(mapOf(
-        "dir" to "../weaverdb/pgjava_c/src/main/java/",
-    )))
+    // The AAR bundles these classes, so publish their sources with it.
+    from(rootProject.file("weaverdb/connect17/src/main/java"))
 }
+
+val connect17JarFile = layout.file(connect17Jar.elements.map { elements ->
+    val jars = elements.map { it.asFile }.filter { it.isFile && it.extension == "jar" }
+    if (jars.size != 1) {
+        throw GradleException("expected exactly one connect17 jar, found $jars")
+    }
+    jars.single()
+})
+
+// LibraryAarJarsTask rewrites api jars with JarFlinger.CLASSES_ONLY, which
+// drops META-INF/services. Replace that output with the original jar before
+// the AAR is zipped.
+tasks.withType<com.android.build.gradle.internal.tasks.LibraryAarJarsTask>().configureEach {
+    val fullJar = connect17JarFile
+    inputs.file(fullJar).withPathSensitivity(PathSensitivity.NONE)
+    doLast {
+        val dir = localJarsLocation.get().asFile
+        val src = fullJar.get().asFile
+        val jars = dir.walkTopDown().filter { it.isFile && it.extension == "jar" }.toList()
+        val dest = jars.singleOrNull() ?: dir.resolve(src.name)
+        src.copyTo(dest, overwrite = true)
+    }
+}
+
+val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
 
 val docs by tasks.registering(Javadoc::class) {
     description = "Generates Javadoc for the project."
-    dependsOn(tasks.named("build"))
+    // connect17 is embedded in the AAR and its sources ship in the sources jar.
+    // This javadoc covers org.weaverdb.android; the connect17 jar is on the
+    // classpath so references to org.weaverdb resolve.
     source("src/main/java")
-    source("../weaverdb/pgjava_c/src/main/java")
-    exclude("org/weaverdb/WeaverCmdLine.java")
-    exclude("org/weaverdb/sample/**")
-    exclude("org/weaverdb/WeaverReferenceFactory17.java")
-    exclude("org/weaverdb/DBReferenceFactory.java")
-    exclude("org/weaverdb/StreamingTransformer.java")
-    exclude("org/weaverdb/StreamingTransformer17.java")
 
     classpath = configurations["releaseRuntimeClasspath"]
-    val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()
     classpath += files(androidComponents.sdkComponents.bootClasspath)
+    classpath += files(connect17Jar)
 }
 
 val docsJar by tasks.registering(Jar::class) {
@@ -111,12 +181,19 @@ val docsJar by tasks.registering(Jar::class) {
     from(docs.map { it.destinationDir!! })
 }
 
+// The AAR is versioned with the engine it ships: read weaverdb's version from
+// the submodule's root build.gradle so the two cannot drift.
+val weaverdbVersion: String = Regex("""(?m)^version\s*=\s*'([^']+)'""")
+    .find(rootProject.file("weaverdb/build.gradle").readText())
+    ?.groupValues?.get(1)
+    ?: throw GradleException("cannot read version from weaverdb/build.gradle")
+
 publishing {
     publications {
         register<MavenPublication>("debug") {
             groupId = "org.weaverdb.android"
             artifactId = "dbhome"
-            version = "1.0.3-debug"
+            version = "$weaverdbVersion-debug"
 
             afterEvaluate {
                 from(components["debug"])
@@ -148,7 +225,7 @@ publishing {
         register<MavenPublication>("release") {
             groupId = "org.weaverdb.android"
             artifactId = "dbhome"
-            version = "1.0.3"
+            version = weaverdbVersion
             artifact(sourcesJar)
             artifact(docsJar)
 
@@ -188,7 +265,18 @@ publishing {
     }
 }
 
+// Sign only when a key is configured (signing.keyId or in-memory key), so the
+// local build/repo publication works without one.
+val hasSigningKey = providers.gradleProperty("signing.keyId").isPresent ||
+    providers.gradleProperty("signingInMemoryKey").isPresent
 signing {
+    isRequired = hasSigningKey
+    if (providers.gradleProperty("signingInMemoryKey").isPresent) {
+        useInMemoryPgpKeys(
+            providers.gradleProperty("signingInMemoryKey").get(),
+            providers.gradleProperty("signingInMemoryKeyPassword").orNull
+        )
+    }
     sign(publishing.publications["release"])
     sign(publishing.publications["debug"])
 }

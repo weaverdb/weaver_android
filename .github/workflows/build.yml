@@ -1,0 +1,60 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The weaverdb included build compiles connect17 with a Java 17 toolchain;
+      # Gradle itself runs on 21.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platforms;android-37.0
+            build-tools;37.0.0
+            ndk;28.2.13676358
+
+      # weaverdb requires CMake 4.2.1+, newer than the SDK's CMake packages.
+      # The Android Gradle plugin picks a matching cmake up from PATH.
+      - name: Install CMake 4.2.1
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cmake"
+          "$RUNNER_TEMP/cmake/bin/pip" install --quiet cmake==4.2.1 ninja
+          echo "$RUNNER_TEMP/cmake/bin" >> "$GITHUB_PATH"
+
+      - name: Build AAR, example app and unit tests
+        run: >-
+          ./gradlew build --console=plain
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
+
+      - name: Check 16 KB page alignment
+        run: scripts/check-16kb.sh
+
+      - name: Publish to the local build/repo
+        run: >-
+          ./gradlew :android:publishReleasePublicationToMyrepoRepository --console=plain
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weaver-android
+          path: |
+            android/build/outputs/aar/*.aar
+            example/build/outputs/apk/**/*.apk
+            android/build/repo/
