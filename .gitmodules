@@ -1,3 +1,4 @@
 [submodule "weaverdb"]
 	path = weaverdb
 	url = https://github.com/weaverdb/weaverdb.git
+	branch = main
