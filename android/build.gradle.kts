@@ -3,7 +3,6 @@ import org.gradle.api.attributes.Bundling
 import org.gradle.api.attributes.Category
 import org.gradle.api.attributes.LibraryElements
 import org.gradle.api.attributes.Usage
-import org.gradle.api.tasks.PathSensitivity
 
 plugins {
     alias(libs.plugins.android.library)
@@ -137,29 +136,6 @@ val sourcesJar by tasks.registering(Jar::class) {
     from("src/main/java")
     // The AAR bundles these classes, so publish their sources with it.
     from(rootProject.file("weaverdb/connect17/src/main/java"))
-}
-
-val connect17JarFile = layout.file(connect17Jar.elements.map { elements ->
-    val jars = elements.map { it.asFile }.filter { it.isFile && it.extension == "jar" }
-    if (jars.size != 1) {
-        throw GradleException("expected exactly one connect17 jar, found $jars")
-    }
-    jars.single()
-})
-
-// LibraryAarJarsTask rewrites api jars with JarFlinger.CLASSES_ONLY, which
-// drops META-INF/services. Replace that output with the original jar before
-// the AAR is zipped.
-tasks.withType<com.android.build.gradle.internal.tasks.LibraryAarJarsTask>().configureEach {
-    val fullJar = connect17JarFile
-    inputs.file(fullJar).withPathSensitivity(PathSensitivity.NONE)
-    doLast {
-        val dir = localJarsLocation.get().asFile
-        val src = fullJar.get().asFile
-        val jars = dir.walkTopDown().filter { it.isFile && it.extension == "jar" }.toList()
-        val dest = jars.singleOrNull() ?: dir.resolve(src.name)
-        src.copyTo(dest, overwrite = true)
-    }
 }
 
 val androidComponents = extensions.getByType<com.android.build.api.variant.LibraryAndroidComponentsExtension>()

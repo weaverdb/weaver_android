@@ -11,8 +11,8 @@ multithreaded, PostgreSQL-derived SQL database with pgvector. The AAR contains:
 - R8 consumer rules for the JNI binding
 
 The Java API (`org.weaverdb`) is built from the `connect17` module of the `weaverdb` submodule
-and embedded in the AAR under `libs/`, including
-`META-INF/services/org.weaverdb.WeaverRuntimeFactory`. It is
+and embedded in the AAR under `libs/`. AGP merges
+`META-INF/services/org.weaverdb.WeaverRuntimeFactory` into `classes.jar`. It is
 the same API used on desktop Java; on Android the JNI binding is selected automatically. The
 published POM does not depend on `org.weaverdb:weaverdb`.
 
